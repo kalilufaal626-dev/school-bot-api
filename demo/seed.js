@@ -54,6 +54,22 @@ async function seedDemo(pool) {
   };
   await account('student', 'Demo Student');
   await account('parent', 'Demo Parent');
+
+  // One fee reminder from the principal, so the Messages page has something to show
+  const [fee] = (await pool.query(
+    `SELECT f.id, f.term, f.amount_due, f.amount_paid FROM fees f WHERE f.student_id = $1 AND f.amount_paid < f.amount_due
+     ORDER BY f.id LIMIT 1`, [studentId])).rows;
+  const sent = (await pool.query('SELECT 1 FROM notifications WHERE student_id = $1 LIMIT 1', [studentId])).rows.length;
+  if (fee && !sent) {
+    const principal = await one('SELECT id, full_name FROM teachers WHERE LOWER(email) = LOWER($1)', [logins.admin.email]);
+    const left = Math.round(fee.amount_due - fee.amount_paid).toLocaleString('en-GB');
+    await pool.query(
+      `INSERT INTO notifications (account_id, student_id, fee_id, kind, title, message, sent_by, sent_by_name)
+       SELECT id, $1, $2, 'fee_reminder', 'Fee Payment Reminder', $3, $4, $5 FROM student_accounts WHERE student_id = $1`,
+      [studentId, fee.id,
+       `Dear Parent/Guardian,\n\nThis is a reminder that the school fee for ${fee.term} has an outstanding balance of D${left}.\n\nKindly make payment at your earliest convenience.\n\nThank you,\nLumina Academy`,
+       principal?.id || null, principal?.full_name || null]);
+  }
 }
 
 module.exports = { seedDemo, demoLogins, WEBSITE };

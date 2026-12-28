@@ -217,6 +217,37 @@ test('repeated wrong passwords are blocked', async () => {
   assert.equal((await login('awa@s.test', 'awapass')).status, 200, 'other people can still log in');
 });
 
+test('fee reminders reach the student and parent, and only them', async () => {
+  const send = (token, body) => call('POST', '/notifications', { token, body });
+  const msg = { recipient_account_id: 1, student_id: 1, fee_id: 1, kind: 'fee_reminder', title: 'Fee Payment Reminder', message: 'Please pay D300 & thank you' };
+  assert.equal((await send(tok.ta, msg)).status, 403, 'teachers cannot send');
+  assert.equal((await send(tok.parent, msg)).status, 403, 'parents cannot send');
+  assert.equal((await send(tok.admin, { ...msg, fee_id: 2 })).status, 400, 'fee must belong to the student');
+  assert.equal((await send(tok.admin, { ...msg, message: ' ' })).status, 400);
+  assert.equal((await send(tok.admin, { ...msg, student_id: 2, recipient_account_id: 0, fee_id: null })).status, 400, 'student without an account');
+  const ok = await send(tok.admin, msg);
+  assert.equal(ok.status, 201);
+  const linked = (await db.query('SELECT COUNT(*)::int AS n FROM student_accounts WHERE student_id = 1')).rows[0].n;
+  assert.ok(linked >= 2);
+  assert.equal(ok.data.sent, linked, 'every account linked to the student gets it');
+
+  for (const who of ['student', 'parent']) {
+    assert.deepEqual((await call('GET', '/notifications/unread-count', { token: tok[who] })).data, { count: 1 });
+    const list = (await call('GET', '/notifications', { token: tok[who] })).data;
+    assert.equal(list.length, 1);
+    assert.equal(list[0].message, 'Please pay D300 & thank you', 'message kept as written');
+    assert.equal(list[0].sent_by_name, 'Admin');
+  }
+  const [mine] = (await call('GET', '/notifications', { token: tok.student })).data;
+  const [mums] = (await call('GET', '/notifications', { token: tok.parent })).data;
+  assert.equal((await call('PATCH', `/notifications/${mums.id}/read`, { token: tok.student })).status, 404, 'cannot touch someone else\'s');
+  assert.equal((await call('PATCH', `/notifications/${mine.id}/read`, { token: tok.student })).status, 200);
+  assert.deepEqual((await call('GET', '/notifications/unread-count', { token: tok.student })).data, { count: 0 });
+  assert.deepEqual((await call('GET', '/notifications/unread-count', { token: tok.parent })).data, { count: 1 });
+  assert.equal((await call('GET', '/notifications', { token: tok.admin })).status, 403);
+  assert.equal((await call('GET', '/notifications')).status, 401);
+});
+
 test('the API refuses to start without its secrets', () => {
   const r = spawnSync(process.execPath, ['server.js'], {
     cwd: path.join(__dirname, '..'), env: { ...process.env, API_KEY: '', JWT_SECRET: '' }, encoding: 'utf8', timeout: 20000

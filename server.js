@@ -1275,6 +1275,95 @@ app.delete('/announcements/:id', verifyToken, isAdmin, async (req, res) => {
 
 
 // ══════════════════════════════════════════════════════════════════════════════
+//  NOTIFICATIONS (messages to a student's portal, e.g. fee reminders)
+// ══════════════════════════════════════════════════════════════════════════════
+
+const isPortalAccount = (req, res, next) => {
+  if (req.user.account_type !== 'student')
+    return res.status(403).json({ error: 'Only student and parent accounts have messages' });
+  next();
+};
+
+// Admin / principal sends a message to every portal account linked to one student
+app.post('/notifications', verifyToken, isAdmin, async (req, res) => {
+  const { recipient_account_id, student_id, fee_id, kind, title, message } = req.body;
+  if (typeof message !== 'string' || !message.trim() || message.length > 2000)
+    return res.status(400).json({ error: 'Please write a message (up to 2000 characters)' });
+  if (title != null && (typeof title !== 'string' || title.length > 150))
+    return res.status(400).json({ error: 'Title is too long' });
+
+  try {
+    // Which student is this about: given directly, or the one the chosen account is linked to
+    let sid = Number.isInteger(Number(student_id)) && Number(student_id) > 0 ? Number(student_id) : null;
+    if (!sid && recipient_account_id) {
+      const { rows } = await pool.query('SELECT student_id FROM student_accounts WHERE id = $1', [recipient_account_id]);
+      sid = rows[0]?.student_id || null;
+    }
+    if (!sid) return res.status(400).json({ error: 'Choose a student who has a portal account' });
+
+    const { rows: accounts } = await pool.query(
+      'SELECT id FROM student_accounts WHERE student_id = $1 ORDER BY id', [sid]);
+    if (!accounts.length)
+      return res.status(400).json({ error: 'No portal account is linked to this student yet' });
+
+    let feeId = null;
+    if (fee_id) {
+      const { rows } = await pool.query('SELECT id FROM fees WHERE id = $1 AND student_id = $2', [fee_id, sid]);
+      if (!rows.length) return res.status(400).json({ error: 'That fee record is not for this student' });
+      feeId = rows[0].id;
+    }
+
+    const safeKind = ['fee_reminder', 'message'].includes(kind) ? kind : 'message';
+    const { rows: sent } = await pool.query(
+      `INSERT INTO notifications (account_id, student_id, fee_id, kind, title, message, sent_by, sent_by_name)
+       SELECT a, $2, $3, $4, $5, $6, $7, $8 FROM UNNEST($1::int[]) AS a RETURNING id`,
+      [accounts.map(a => a.id), sid, feeId, safeKind, title?.trim() || null, message.trim(), req.user.id, req.user.full_name || null]
+    );
+
+    auditLog({
+      action: 'send', entity: 'notification', entity_id: sent[0].id,
+      actor: req.user, new_value: { student_id: sid, fee_id: feeId, kind: safeKind, title, recipients: sent.length },
+      description: `${req.user.email || req.user.id} sent "${title || 'a message'}" to student #${sid}'s portal (${sent.length} account${sent.length === 1 ? '' : 's'})`
+    });
+
+    res.status(201).json({ sent: sent.length });
+  } catch (err) {
+    console.error('Send notification error:', err);
+    res.status(500).json({ error: 'Failed to send the message' });
+  }
+});
+
+// A student or parent reads their own messages
+app.get('/notifications', verifyToken, isPortalAccount, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, kind, title, message, is_read, created_at, sent_by_name
+       FROM notifications WHERE account_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100`, [req.user.id]);
+    res.json(rows);
+  } catch (err) { res.status(500).json({ error: 'Failed to fetch messages' }); }
+});
+
+app.get('/notifications/unread-count', verifyToken, isPortalAccount, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT COUNT(*)::int AS count FROM notifications WHERE account_id = $1 AND NOT is_read', [req.user.id]);
+    res.json({ count: rows[0].count });
+  } catch (err) { res.status(500).json({ error: 'Failed to count messages' }); }
+});
+
+app.patch('/notifications/:id/read', verifyToken, isPortalAccount, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid message' });
+  try {
+    const { rows } = await pool.query(
+      'UPDATE notifications SET is_read = TRUE WHERE id = $1 AND account_id = $2 RETURNING id', [id, req.user.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Message not found' });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: 'Failed to update the message' }); }
+});
+
+
+// ══════════════════════════════════════════════════════════════════════════════
 //  SUBSCRIBERS (WhatsApp bot)
 // ══════════════════════════════════════════════════════════════════════════════
 

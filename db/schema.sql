@@ -99,6 +99,22 @@ CREATE TABLE IF NOT EXISTS announcements (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Messages from the school to one student's portal accounts (e.g. fee reminders)
+CREATE TABLE IF NOT EXISTS notifications (
+  id            SERIAL PRIMARY KEY,
+  account_id    INTEGER NOT NULL REFERENCES student_accounts(id) ON DELETE CASCADE,
+  student_id    INTEGER REFERENCES students(id) ON DELETE SET NULL,
+  fee_id        INTEGER REFERENCES fees(id) ON DELETE SET NULL,
+  kind          TEXT NOT NULL DEFAULT 'message',
+  title         TEXT,
+  message       TEXT NOT NULL,
+  sent_by       INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
+  sent_by_name  TEXT,
+  is_read       BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS notifications_account_idx ON notifications (account_id, is_read);
+
 -- Parents who get WhatsApp messages from the bot
 CREATE TABLE IF NOT EXISTS school_subscribers (
   id          SERIAL PRIMARY KEY,
